@@ -10,7 +10,7 @@ export async function getJson(url, headers = {}, ms = 12000) {
   const t = setTimeout(() => ctl.abort(), ms);
   try {
     const res = await fetch(url, { headers: { accept: "application/json", "user-agent": UA, ...headers }, signal: ctl.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status} from ${new URL(url).host}`);
+    if (!res.ok) { const u = new URL(url); throw new Error(`HTTP ${res.status} from ${u.host}${u.pathname.replace("/apis/site/v2/sports/football/nfl", "")}${u.search}`); }
     return await res.json();
   } finally {
     clearTimeout(t);
@@ -44,8 +44,35 @@ export function normalizeScoreboard(j) {
   });
 }
 
+// "20261125-20261127" becomes ["20261125", "20261126", "20261127"]. A single date stays as it is.
+export function expandDates(spec) {
+  const m = String(spec).match(/^(\d{8})(?:-(\d{8}))?$/);
+  if (!m) return [String(spec)];
+  const toDate = (d) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8)));
+  const out = [];
+  for (let d = toDate(m[1]); d <= toDate(m[2] || m[1]) && out.length < 10; d = new Date(d.getTime() + 86400000)) {
+    out.push(d.toISOString().slice(0, 10).replace(/-/g, ""));
+  }
+  return out;
+}
+
+// Asks ESPN for one day at a time with the simplest URL. If every day fails or comes back empty,
+// falls back to ESPN's plain "current games" scoreboard. A failure on one day doesn't stop the others.
 export async function getScoreboard(dates) {
-  return normalizeScoreboard(await getJson(`${SITE}/scoreboard?dates=${dates}&limit=100`));
+  const found = new Map();
+  const errors = [];
+  let anyOk = false;
+  const add = (events) => events.forEach((e) => found.set(e.espnId, e));
+  for (const day of expandDates(dates)) {
+    try { add(normalizeScoreboard(await getJson(`${SITE}/scoreboard?dates=${day}`))); anyOk = true; }
+    catch (e) { errors.push(e.message); }
+  }
+  if (!found.size) {
+    try { add(normalizeScoreboard(await getJson(`${SITE}/scoreboard`))); anyOk = true; }
+    catch (e) { errors.push(e.message); }
+  }
+  if (!anyOk) throw new Error(errors.slice(0, 3).join(" | "));
+  return [...found.values()];
 }
 
 export async function getSummary(espnId) {
